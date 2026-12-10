@@ -3,8 +3,10 @@ import { delimiter, join } from 'node:path'
 import { applyEdits, modify } from 'jsonc-parser'
 import type { AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
-import { directoryField, existingPath, nativeAdapter, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
-import { nativeConfigurationComponents, readNativeConfigurationFile, type NativeConfigurationSource } from '../../shared/game-plugins/native-config.ts'
+import { assertWindowsProgramIdle, directoryField, existingPath, nativeAdapter, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { nativeConfigurationComponents, readNativeConfigurationFile, restoreNativeConfigurationOverlay,
+  type NativeConfigurationSource, withNativeConfigurationOverlay } from '../../shared/game-plugins/native-config.ts'
+import { materializeWhimboxConfig, validateWhimboxAccount, whimboxCatalog } from './whimbox-settings.ts'
 
 const configurationFile = 'config.json'
 const stepSection = 'OneDragonDefaultSteps'
@@ -25,7 +27,8 @@ export async function whimboxNativeConfiguration(input: Input): Promise<NativeCo
   const root = await existingPath(requiredText(input, 'installRoot', '奇想盒安装目录'), '奇想盒安装目录', true)
   const backend = await whimboxLaunch({ installRoot: root })
   const command = await existingPath(join(root, 'whimbox_app.exe'), '奇想盒应用 whimbox_app.exe')
-  return { root, directory: join(root, 'configs'), file: configurationFile, command, additionalPrograms: [backend.command], confirmOpen: true }
+  return { root, directory: join(root, 'configs'), file: configurationFile, command, additionalPrograms: [backend.command],
+    confirmOpen: true, managedOverlay: true }
 }
 
 function nativeSteps(contents: string) {
@@ -57,10 +60,29 @@ export function editWhimboxStep(contents: string, input: Input) {
   return (contents.startsWith('\uFEFF') ? '\uFEFF' : '') + updated
 }
 
+const runWhimbox = nativeAdapter(whimboxLaunch)
+const managedSource = { key: 'configSource', equals: 'managed' }
+
 export const whimbox: AdapterSpec = {
   id: 'whimbox', title: '无限暖暖 · 奇想盒无头一条龙', group: '游戏专项', supports: windowsOnly,
-  description: '用奇想盒内置 Python 启动原生一条龙。游戏、任务与账号在奇想盒配置，执行进程需管理员权限。',
+  description: '用奇想盒内置 Python 启动原生一条龙。可沿用原生配置，或给单个托管账号选择流程与参数。执行进程需管理员权限。',
   scriptFields: [directoryField('installRoot', '奇想盒安装目录')],
+  accountFields: [
+    { key: 'configSource', label: '一条龙配置来源', kind: 'select', default: 'native', options: [
+      { value: 'native', label: '沿用奇想盒原生配置' }, { value: 'managed', label: 'AUTO-MASC 账号配置' },
+    ] },
+    { key: 'runAllAccounts', label: '运行全部原生账号', kind: 'boolean', default: false, visibleWhen: managedSource },
+    { key: 'oneDragon', label: '流程与任务参数', kind: 'json-object', source: 'whimbox.account.settings', sourceBy: 'scriptId',
+      visibleWhen: managedSource, hint: '更改仅用于本轮运行。可以让奇想盒继续使用原生设置中的未覆盖项目。' },
+  ],
+  async prepareAccount(script, input, previous) {
+    const config = script.adapterConfig as Input ?? {}
+    await validateWhimboxAccount(requiredText(config, 'installRoot', '奇想盒安装目录'), input)
+    return input.configSource === 'managed' ? input : {
+      ...input, ...(previous?.oneDragon !== undefined && { oneDragon: previous.oneDragon }),
+      ...(previous?.runAllAccounts !== undefined && { runAllAccounts: previous.runAllAccounts }),
+    }
+  },
   detailComponents: script => [
     { type: 'form', title: '奇想盒内置步骤', action: 'whimbox.native.edit', fixed: { scriptId: script.id },
       fields: [
@@ -73,11 +95,32 @@ export const whimbox: AdapterSpec = {
       result: true, submitLabel: '保存原生步骤',
     },
     ...nativeConfigurationComponents('whimbox', script, { confirmOpen: '允许奇想盒按原生设置启动，原生自启动配置可能直接开始一条龙' }),
+    { type: 'form', title: '撤回未恢复的运行覆盖', action: 'whimbox.overlay.restore', fixed: { scriptId: script.id }, result: true,
+      submitLabel: '恢复运行前的配置', fields: [{ key: 'confirmed', label: '确认备份现有配置并恢复前一轮运行前的原生配置', kind: 'boolean' }] },
   ],
   prepare: async input => {
     const config = { installRoot: await existingPath(requiredText(input, 'installRoot', '奇想盒安装目录'), '奇想盒安装目录', true) }
     await whimboxLaunch(config)
     return config
   },
-  run: nativeAdapter(whimboxLaunch),
+  async run(script, options) {
+    options.signal.throwIfAborted()
+    const config = script.adapterConfig as Input ?? {}
+    const account = script.accountConfig as Input ?? {}
+    const launch = await whimboxLaunch(config)
+    const root = launch.cwd
+    const source = { root, directory: join(root, 'configs'), file: configurationFile }
+    async function idle() {
+      for (const command of [launch.command, join(root, 'whimbox_app.exe')]) {
+        await assertWindowsProgramIdle(command, AbortSignal.timeout(10_000))
+      }
+    }
+    if (account.configSource !== 'managed') {
+      await restoreNativeConfigurationOverlay(source, idle)
+      return runWhimbox(script, options)
+    }
+    const catalog = await whimboxCatalog(root)
+    await withNativeConfigurationOverlay(source, contents => materializeWhimboxConfig(catalog, contents, account),
+      () => runWhimbox(script, options), idle)
+  },
 }

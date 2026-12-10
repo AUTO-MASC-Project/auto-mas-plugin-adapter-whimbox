@@ -1,7 +1,7 @@
 import type { Context } from 'cordis'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, open, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises'
+import { link, lstat, open, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { CredentialVault, type EncryptedCredential } from '@auto-mas/plugin-sdk/server/community/vault'
 import type { Runner, Script } from '@auto-mas/plugin-sdk/server/execution'
@@ -21,6 +21,7 @@ export type NativeConfigurationSource = {
   args?: string[]
   additionalPrograms?: string[]
   cwd?: string
+  managedOverlay?: boolean
 }
 
 type Snapshot = { id: string; owner: string; date: string; count: number; secret: EncryptedCredential }
@@ -136,6 +137,61 @@ async function replaceNativeConfigurationFile(source: Pick<NativeConfigurationSo
   await replaceFile(directory, source.file, Buffer.from(updated, 'utf8').toString('base64'))
 }
 
+type OverlaySource = Pick<NativeConfigurationSource, 'root' | 'directory'> & { file: string }
+const overlayName = '.masc-config-overlay.json'
+const fingerprint = (contents: string) => createHash('sha256').update(contents).digest('hex')
+
+export async function restoreNativeConfigurationOverlay(source: OverlaySource, idle: () => Promise<void>, finishing = false) {
+  const directory = await configDirectory(source, true)
+  if (!directory) return false
+  const path = join(directory, overlayName)
+  const info = await lstat(path).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (!info) return false
+  if (!info.isFile() || info.isSymbolicLink() || info.size > maxBytes * 2) throw new Error('奇想盒配置恢复记录无效')
+  await idle()
+  const handle = await open(path, 'r')
+  try {
+    const state: { original?: string; applied?: string } = JSON.parse(await handle.readFile('utf8'))
+    if (typeof state.original !== 'string' || state.original.length > Math.ceil(maxBytes / 3) * 4
+      || !/^[a-z0-9+/]*={0,2}$/iu.test(state.original) || state.original.length % 4
+      || typeof state.applied !== 'string' || !/^[a-f0-9]{64}$/u.test(state.applied)) throw new Error('奇想盒配置恢复记录无效')
+    const original = Buffer.from(state.original, 'base64').toString('utf8')
+    const current = await readNativeConfigurationFile(source)
+    if (current !== original) {
+      if (!finishing && fingerprint(current) !== state.applied) throw new Error('奇想盒原生配置已有新修改，请从备份恢复或确认撤回运行覆盖')
+      await replaceNativeConfigurationFile(source, current, original)
+    }
+  } finally { await handle.close() }
+  await unlink(path)
+  return true
+}
+
+export async function withNativeConfigurationOverlay(source: OverlaySource, update: (contents: string) => string,
+  run: () => Promise<void>, idle: () => Promise<void>) {
+  await restoreNativeConfigurationOverlay(source, idle)
+  await idle()
+  const original = await readNativeConfigurationFile(source)
+  const applied = update(original)
+  if (applied === original) return run()
+  if (Buffer.byteLength(applied) > maxBytes) throw new Error('文件超过原生配置大小限制')
+  const directory = (await configDirectory(source))!
+  const path = join(directory, overlayName)
+  const staged = join(directory, `.masc-${randomUUID()}.tmp`)
+  try {
+    const handle = await open(staged, 'wx', 0o600)
+    try {
+      await handle.writeFile(JSON.stringify({ original: Buffer.from(original, 'utf8').toString('base64'), applied: fingerprint(applied) }))
+      await handle.sync()
+    } finally { await handle.close() }
+    await link(staged, path)
+  } finally { await unlink(staged).catch(() => {}) }
+  await replaceNativeConfigurationFile(source, original, applied)
+  try { await run() }
+  finally { await restoreNativeConfigurationOverlay(source, idle, true) }
+}
+
 export function nativeConfigurationComponents(adapter: string, script: Script, options: { open?: false; confirmOpen?: string } = {}): Component[] {
   const fixed = { scriptId: script.id }
   return [
@@ -185,6 +241,9 @@ export function registerNativeConfiguration(ctx: Context, dataDir: string, adapt
       const release = runner.claimInstallation(source.root)
       try {
         await ensureIdle(source)
+        if (source.managedOverlay && source.file) {
+          await restoreNativeConfigurationOverlay({ ...source, file: source.file }, async () => {})
+        }
         return await action(source)
       } finally { release() }
     }
@@ -206,6 +265,9 @@ export function registerNativeConfiguration(ctx: Context, dataDir: string, adapt
         const release = runner.claimInstallation(source.root)
         try {
           await ensureIdle(source)
+          if (source.managedOverlay && source.file) {
+            await restoreNativeConfigurationOverlay({ ...source, file: source.file }, async () => {})
+          }
           const directory = await configDirectory(source, true)
           if (directory) {
             const content = await readContent(directory, targetsFor(source))
@@ -260,6 +322,22 @@ export function registerNativeConfiguration(ctx: Context, dataDir: string, adapt
         }
         return { 已恢复: published.length, 操作前备份时间: preserved.date }
       }),
+      ...(adapter === 'whimbox' ? { [`${adapter}.overlay.restore`]: async (input: Input) => {
+        if (input.confirmed !== true) throw new Error('请确认撤回运行覆盖')
+        const source = await sourceFor(input)
+        if (!source.managedOverlay || !source.file) throw new Error('当前安装未使用一条龙运行覆盖')
+        const release = runner.claimInstallation(source.root)
+        try {
+          const file = { ...source, file: source.file }
+          await ensureIdle(source)
+          const directory = (await configDirectory(source))!
+          if (!(await restoreNativeConfigurationOverlay(file, async () => {
+            const content = await readContent(directory, [file.file])
+            if (Object.keys(content).length) await writeSnapshot(await ownerFor(source), content)
+          }, true))) return { message: '没有待恢复的运行覆盖' }
+          return { message: '已还原运行前的原生配置' }
+        } finally { release() }
+      } } : {}),
     })
   })
 }
