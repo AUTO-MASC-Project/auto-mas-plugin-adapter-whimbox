@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import type { KeyPath } from '@auto-mas/plugin-sdk/server/adapters'
 import type { SchemaNode } from '@auto-mas/plugin-sdk/server/schema'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
-import { readNativeConfigurationFile } from '../../shared/game-plugins/native-config.ts'
+import { readNativeConfigurationFile } from '@auto-mas/plugin-sdk/server/native-config'
 
 const stepSection = 'OneDragonDefaultSteps'
 const optionSection = 'OneDragon'

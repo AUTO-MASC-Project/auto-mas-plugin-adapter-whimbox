@@ -1,6 +1,6 @@
 import { adapterFeature } from '@auto-mas/plugin-sdk/server/adapters'
 import { text, ui, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
-import { registerNativeConfiguration } from './shared/game-plugins/native-config.ts'
+import { registerNativeConfiguration } from '@auto-mas/plugin-sdk/server/native-config'
 import { editWhimboxStep, whimbox, whimboxNativeConfiguration, whimboxStepOptions } from './lib/game-plugins/whimbox.ts'
 import { whimboxCatalog, whimboxSettingsSchema } from './lib/game-plugins/whimbox-settings.ts'
 import type { ScriptManager } from '@auto-mas/plugin-sdk/server/script-manager'
