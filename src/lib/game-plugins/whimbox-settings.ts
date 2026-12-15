@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import type { KeyPath } from '@auto-mas/plugin-sdk/server/adapters'
 import type { SchemaNode } from '@auto-mas/plugin-sdk/server/schema'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { readNativeConfigurationFile } from '../../shared/game-plugins/native-config.ts'
@@ -123,7 +124,8 @@ function accountOverrides(catalog: Catalog, account: Input) {
   return { steps: build(selection.steps, catalog.steps), options: build(selection.options, catalog.options) }
 }
 
-export function materializeWhimboxConfig(catalog: Catalog, original: string, account: Input) {
+/** The keys of `configs/config.json` an account overrides for one run, as leaves for the host's managed patch. */
+export function whimboxConfigLeaves(catalog: Catalog, original: string, account: Input): [KeyPath, unknown][] {
   const config = decode(original, '奇想盒原生配置')
   const { steps, options } = accountOverrides(catalog, account)
   for (const [key, enabled] of [['change_account', account.runAllAccounts === true], ['auto_close_game', true]] as const) {
@@ -131,19 +133,23 @@ export function materializeWhimboxConfig(catalog: Catalog, original: string, acc
     const value = item && override(enabled, item, key)
     if (value !== undefined) options.set(key, value)
   }
+  const leaves: [KeyPath, unknown][] = []
   function write(section: string, values: Map<string, ConfigValue>, definitions: Map<string, Entry>) {
     if (!values.size) return
     const items = record(config[section]) ?? (config[section] === undefined ? {} : null)
     if (!items) throw new Error(`奇想盒原生配置「${section}」格式无效`)
     for (const [key, value] of values) {
-      const previous = Object.hasOwn(items, key) ? record(items[key]) : undefined
-      items[key] = { description: definitions.get(key)?.label, ...previous, value }
+      // An existing entry keeps its description and other fields; only its value is overridden.
+      if (Object.hasOwn(items, key) && record(items[key])) leaves.push([[section, key, 'value'], value])
+      else {
+        const description = definitions.get(key)?.label
+        leaves.push([[section, key], description === undefined ? { value } : { description, value }])
+      }
     }
-    config[section] = items
   }
   write(stepSection, steps, catalog.steps)
   write(optionSection, options, new Map([...catalog.options, ...catalog.switches]))
-  return (original.startsWith('\uFEFF') ? '\uFEFF' : '') + JSON.stringify(config, null, 2) + '\n'
+  return leaves
 }
 
 export async function validateWhimboxAccount(root: string, account: Input) {

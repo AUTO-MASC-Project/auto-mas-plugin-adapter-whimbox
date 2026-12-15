@@ -1,17 +1,16 @@
 import { createHash } from 'node:crypto'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { applyEdits, modify } from 'jsonc-parser'
 import type { AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import { assertWindowsProgramIdle, directoryField, existingPath, requiredText, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
-import { nativeConfigurationComponents, readNativeConfigurationFile, restoreNativeConfigurationOverlay,
-  type NativeConfigurationSource, withNativeConfigurationOverlay } from '../../shared/game-plugins/native-config.ts'
+import { nativeConfigurationComponents, readNativeConfigurationFile, type NativeConfigurationSource } from '../../shared/game-plugins/native-config.ts'
 import { WhimboxLog } from './whimbox-log.ts'
 import { elevatedLauncher, isElevated } from './whimbox-elevate.ts'
 import { assertInstallation, ensureBackendUpdated } from './whimbox-update.ts'
-import { materializeWhimboxConfig, validateWhimboxAccount, whimboxCatalog } from './whimbox-settings.ts'
+import { validateWhimboxAccount, whimboxCatalog, whimboxConfigLeaves } from './whimbox-settings.ts'
 
 const configurationFile = 'config.json'
 const stepSection = 'OneDragonDefaultSteps'
@@ -32,7 +31,7 @@ export async function whimboxNativeConfiguration(input: Input): Promise<NativeCo
   const backend = await whimboxLaunch({ installRoot: root })
   const command = await existingPath(join(root, 'whimbox_app.exe'), '奇想盒应用 whimbox_app.exe')
   return { root, directory: join(root, 'configs'), file: configurationFile, command, additionalPrograms: [backend.command],
-    confirmOpen: true, managedOverlay: true }
+    confirmOpen: true }
 }
 
 function nativeSteps(contents: string) {
@@ -88,10 +87,23 @@ async function runWhimbox(script: Script, options: RunOptions, config: Input) {
 
 const managedSource = { key: 'configSource', equals: 'managed' }
 
+/** The backend and the app both read the configuration; neither may run while a crashed run's changes are undone. */
+async function whimboxIdle(root: string) {
+  for (const command of [join(root, 'python-embedded', 'python.exe'), join(root, 'whimbox_app.exe')]) {
+    await assertWindowsProgramIdle(command, AbortSignal.timeout(10_000))
+  }
+}
+
 export const whimbox: AdapterSpec = {
   id: 'whimbox', title: '无限暖暖 · 奇想盒无头一条龙', group: '游戏专项', supports: windowsOnly,
   description: '用奇想盒内置 Python 启动原生一条龙。可沿用原生配置，或给单个托管账号选择流程与参数。奇想盒后端需管理员权限，可在托管设置中控制提权。',
   runDefaults: { attempts: 3, idleMinutes: 30 },
+  isolation: { mode: 'managed', async idle(files) {
+    try {
+      for (const root of new Set(files.map(file => dirname(dirname(file))))) await whimboxIdle(root)
+      return true
+    } catch (error) { return error instanceof Error ? error.message : String(error) }
+  } },
   scriptFields: [
     directoryField('installRoot', '奇想盒安装目录'),
     { key: 'useAdmin', label: '以管理员运行奇想盒后端', kind: 'boolean', default: true,
@@ -127,8 +139,6 @@ export const whimbox: AdapterSpec = {
       result: true, submitLabel: '保存原生步骤',
     },
     ...nativeConfigurationComponents('whimbox', script, { confirmOpen: '允许奇想盒按原生设置启动，原生自启动配置可能直接开始一条龙' }),
-    { type: 'form', title: '撤回未恢复的运行覆盖', action: 'whimbox.overlay.restore', fixed: { scriptId: script.id }, result: true,
-      submitLabel: '恢复运行前的配置', fields: [{ key: 'confirmed', label: '确认备份现有配置并恢复前一轮运行前的原生配置', kind: 'boolean' }] },
   ],
   prepare: async input => {
     for (const key of ['useAdmin', 'takeoverUpdate']) {
@@ -141,16 +151,14 @@ export const whimbox: AdapterSpec = {
   },
   async run(script, options) {
     options.signal.throwIfAborted()
+    const managed = options.files
+    if (!managed) throw new Error('宿主未提供托管文件会话，无法写入奇想盒一条龙配置，请更新 AUTO-MASC')
     const config = script.adapterConfig as Input ?? {}
     const account = script.accountConfig as Input ?? {}
     const launch = await whimboxLaunch(config)
     const root = launch.cwd
     const source = { root, directory: join(root, 'configs'), file: configurationFile }
-    async function idle() {
-      for (const command of [launch.command, join(root, 'whimbox_app.exe')]) {
-        await assertWindowsProgramIdle(command, AbortSignal.timeout(10_000))
-      }
-    }
+    const idle = () => whimboxIdle(root)
     if (config.takeoverUpdate !== true) await assertInstallation(root)
     if (config.takeoverUpdate === true) {
       await idle()
@@ -166,12 +174,11 @@ export const whimbox: AdapterSpec = {
       }
     }
     await assertInstallation(root)
-    if (account.configSource !== 'managed') {
-      await restoreNativeConfigurationOverlay(source, idle)
-      return runWhimbox(script, options, config)
-    }
+    if (account.configSource !== 'managed') return runWhimbox(script, options, config)
     const catalog = await whimboxCatalog(root)
-    await withNativeConfigurationOverlay(source, contents => materializeWhimboxConfig(catalog, contents, account),
-      () => runWhimbox(script, options, config), idle)
+    await idle()
+    const leaves = whimboxConfigLeaves(catalog, await readNativeConfigurationFile(source), account)
+    if (leaves.length) await managed.patch(join(source.directory, configurationFile), leaves)
+    await runWhimbox(script, options, config)
   },
 }
