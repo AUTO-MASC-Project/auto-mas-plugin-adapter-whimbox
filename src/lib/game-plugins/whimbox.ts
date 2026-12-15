@@ -98,6 +98,11 @@ export const whimbox: AdapterSpec = {
   id: 'whimbox', title: '无限暖暖 · 奇想盒无头一条龙', group: '游戏专项', supports: windowsOnly,
   description: '用奇想盒内置 Python 启动原生一条龙。可沿用原生配置，或给单个托管账号选择流程与参数。奇想盒后端需管理员权限，可在托管设置中控制提权。',
   runDefaults: { attempts: 3, idleMinutes: 30 },
+  targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], perAccount: false },
+  exceptions: [{
+    kind: 'target.self-launch', summary: '游戏由奇想盒一条龙按自己配置的路径启动，所选游戏配置只用于互斥和关闭',
+    reason: '奇想盒一条龙自己启动游戏，并在轮换账号时重启游戏，宿主无法代替', scope: ['pc'],
+  }],
   isolation: { mode: 'managed', async idle(files) {
     try {
       for (const root of new Set(files.map(file => dirname(dirname(file))))) await whimboxIdle(root)
