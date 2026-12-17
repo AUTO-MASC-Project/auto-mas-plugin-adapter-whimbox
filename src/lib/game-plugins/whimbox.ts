@@ -103,6 +103,7 @@ export const whimbox: AdapterSpec = {
   runDefaults: { attempts: 3, idleMinutes: 30 },
   gameClock: serverClock('国服', 8, 4),
   targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], perAccount: false },
+  notices: [{ key: 'update-failed', title: '奇想盒后端更新失败', level: 'warning' }],
   exceptions: [{
     kind: 'target.self-launch', summary: '游戏由奇想盒一条龙按自己配置的路径启动，所选游戏配置只用于互斥和关闭',
     reason: '奇想盒一条龙自己启动游戏，并在轮换账号时重启游戏，宿主无法代替', scope: ['pc'],
@@ -195,7 +196,7 @@ export const whimbox: AdapterSpec = {
         await assertInstallation(root)
         const message = `奇想盒后端更新失败，沿用当前版本：${error instanceof Error ? error.message : String(error)}`
         options.log(message)
-        options.notice?.({ key: 'whimbox-update-failed', title: '奇想盒后端更新失败', text: message.slice(0, 500) })
+        options.notice?.({ key: 'update-failed', title: '奇想盒后端更新失败', body: message.slice(0, 500) })
       }
     }
     await assertInstallation(root)
