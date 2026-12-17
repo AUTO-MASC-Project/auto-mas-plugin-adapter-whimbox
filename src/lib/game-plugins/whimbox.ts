@@ -10,7 +10,7 @@ import { nativeConfigurationComponents, readNativeConfigurationFile, type Native
 import { WhimboxLog } from './whimbox-log.ts'
 import { elevatedLauncher, isElevated } from './whimbox-elevate.ts'
 import { assertInstallation, ensureBackendUpdated } from './whimbox-update.ts'
-import { validateWhimboxAccount, whimboxCatalog, whimboxConfigLeaves } from './whimbox-settings.ts'
+import { validateWhimboxAccount, whimboxCatalog, whimboxCatalogFiles, whimboxConfigLeaves, whimboxSettingsSchema } from './whimbox-settings.ts'
 
 const configurationFile = 'config.json'
 const stepSection = 'OneDragonDefaultSteps'
@@ -48,11 +48,13 @@ function nativeSteps(contents: string) {
   return { json, steps }
 }
 
-export async function whimboxStepOptions(config: Input) {
+async function whimboxStepOptions(config: Input) {
   const location = await whimboxNativeConfiguration(config)
   const { steps } = nativeSteps(await readNativeConfigurationFile({ ...location, file: configurationFile }))
   return steps.map(({ value, label }) => ({ value, label }))
 }
+
+const installRoot = (config: Readonly<Input>) => requiredText(config, 'installRoot', '奇想盒安装目录')
 
 export function editWhimboxStep(contents: string, input: Input) {
   const { json, steps } = nativeSteps(contents)
@@ -102,7 +104,21 @@ export const whimbox: AdapterSpec = {
   exceptions: [{
     kind: 'target.self-launch', summary: '游戏由奇想盒一条龙按自己配置的路径启动，所选游戏配置只用于互斥和关闭',
     reason: '奇想盒一条龙自己启动游戏，并在轮换账号时重启游戏，宿主无法代替', scope: ['pc'],
+  }, {
+    kind: 'option.local-format', summary: '账号的流程与任务参数从奇想盒包内的资源文件读取，奇想盒更新后可能暂时读不出来',
+    reason: '读取奇想盒内置 Python 包中的资源文件', scope: ['whimbox.account.settings'],
   }],
+  optionSources: {
+    'whimbox.native.steps': {
+      cache: { key: ({ config }) => installRoot(config), watch: ({ config }) => [join(installRoot(config), 'configs', configurationFile)] },
+      resolve: ({ config }) => whimboxStepOptions(config),
+    },
+    'whimbox.account.settings': {
+      output: 'schema', localFormat: true,
+      cache: { key: ({ config }) => installRoot(config), watch: ({ config }) => whimboxCatalogFiles(installRoot(config)) },
+      resolve: async ({ config }) => whimboxSettingsSchema(await whimboxCatalog(installRoot(config))),
+    },
+  },
   isolation: { mode: 'managed', async idle(files) {
     try {
       for (const root of new Set(files.map(file => dirname(dirname(file))))) await whimboxIdle(root)

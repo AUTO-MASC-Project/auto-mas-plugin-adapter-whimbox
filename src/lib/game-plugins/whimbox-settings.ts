@@ -40,9 +40,20 @@ function entry(item: unknown, key: string, choices: string[]): Entry | undefined
   return { label: typeof definition?.description === 'string' ? definition.description : key, initial, type, choices }
 }
 
+const assetFiles = ['default_config.json', 'setting_options.json', 'material.json']
+
+function assetsDirectory(root: string) {
+  return join(root, 'python-embedded', 'Lib', 'site-packages', 'whimbox', 'assets')
+}
+
+/** The bundled resource files the catalog is read from; their changes invalidate cached account settings. */
+export function whimboxCatalogFiles(root: string) {
+  return assetFiles.map(file => join(assetsDirectory(root), file))
+}
+
 export async function whimboxCatalog(root: string): Promise<Catalog> {
-  const directory = join(root, 'python-embedded', 'Lib', 'site-packages', 'whimbox', 'assets')
-  const [template, defaults, materials] = await Promise.all(['default_config.json', 'setting_options.json', 'material.json'].map(
+  const directory = assetsDirectory(root)
+  const [template, defaults, materials] = await Promise.all(assetFiles.map(
     async file => decode(await readNativeConfigurationFile({ root, directory, file }), file),
   )).catch(error => { throw new Error('奇想盒任务目录不可读，请先打开原生应用并完成初始化', { cause: error }) })
   const steps = new Map<string, Entry>()
