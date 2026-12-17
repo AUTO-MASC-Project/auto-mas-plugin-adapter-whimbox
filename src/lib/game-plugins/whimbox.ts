@@ -5,12 +5,13 @@ import type { AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
+import { serverClock } from '@auto-mas/plugin-sdk/server/game-clock'
 import { assertWindowsProgramIdle, directoryField, existingPath, requiredText, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { nativeConfigurationComponents, readNativeConfigurationFile, type NativeConfigurationSource } from '@auto-mas/plugin-sdk/server/native-config'
 import { WhimboxLog } from './whimbox-log.ts'
 import { elevatedLauncher, isElevated } from './whimbox-elevate.ts'
 import { assertInstallation, ensureBackendUpdated } from './whimbox-update.ts'
-import { validateWhimboxAccount, whimboxCatalog, whimboxCatalogFiles, whimboxConfigLeaves, whimboxSettingsSchema } from './whimbox-settings.ts'
+import { validateWhimboxAccount, whimboxCatalog, whimboxConfigSource, whimboxCatalogFiles, whimboxConfigLeaves, whimboxSettingsSchema } from './whimbox-settings.ts'
 
 const configurationFile = 'config.json'
 const stepSection = 'OneDragonDefaultSteps'
@@ -100,6 +101,7 @@ export const whimbox: AdapterSpec = {
   id: 'whimbox', title: '无限暖暖 · 奇想盒无头一条龙', group: '游戏专项', supports: windowsOnly,
   description: '用奇想盒内置 Python 启动原生一条龙。可沿用原生配置，或给单个托管账号选择流程与参数。奇想盒后端需管理员权限，可在托管设置中控制提权。',
   runDefaults: { attempts: 3, idleMinutes: 30 },
+  gameClock: serverClock('国服', 8, 4),
   targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], perAccount: false },
   exceptions: [{
     kind: 'target.self-launch', summary: '游戏由奇想盒一条龙按自己配置的路径启动，所选游戏配置只用于互斥和关闭',
@@ -133,12 +135,12 @@ export const whimbox: AdapterSpec = {
       hint: '运行前检查奇想盒官方发行版，有新版时下载并安装后端（校验 SHA256，不更新 app）。更新前需关闭奇想盒 app。' },
   ],
   accountFields: [
-    { key: 'configSource', label: '一条龙配置来源', kind: 'select', default: 'native', options: [
+    { key: 'configSource', label: '一条龙配置来源', kind: 'select', default: 'native', plannable: true, options: [
       { value: 'native', label: '沿用奇想盒原生配置' }, { value: 'managed', label: 'AUTO-MASC 账号配置' },
     ] },
-    { key: 'runAllAccounts', label: '运行全部原生账号', kind: 'boolean', default: false, visibleWhen: managedSource },
+    { key: 'runAllAccounts', label: '运行全部原生账号', kind: 'boolean', default: false, plannable: true, visibleWhen: managedSource },
     { key: 'oneDragon', label: '流程与任务参数', kind: 'json-object', source: 'whimbox.account.settings', sourceBy: 'scriptId',
-      visibleWhen: managedSource, hint: '更改仅用于本轮运行。可以让奇想盒继续使用原生设置中的未覆盖项目。' },
+      plannable: true, visibleWhen: managedSource, hint: '更改仅用于本轮运行。可以让奇想盒继续使用原生设置中的未覆盖项目。' },
   ],
   async prepareAccount(script, input, previous) {
     const config = script.adapterConfig as Input ?? {}
@@ -175,7 +177,9 @@ export const whimbox: AdapterSpec = {
     const managed = options.files
     if (!managed) throw new Error('宿主未提供托管文件会话，无法写入奇想盒一条龙配置，请更新 AUTO-MASC')
     const config = script.adapterConfig as Input ?? {}
+    // Plannable account fields come from the merged run snapshot: a plan may switch an account to managed for one day.
     const account = script.accountConfig as Input ?? {}
+    const managedRun = whimboxConfigSource(account) === 'managed'
     const launch = await whimboxLaunch(config)
     const root = launch.cwd
     const source = { root, directory: join(root, 'configs'), file: configurationFile }
@@ -195,7 +199,7 @@ export const whimbox: AdapterSpec = {
       }
     }
     await assertInstallation(root)
-    if (account.configSource !== 'managed') return runWhimbox(script, options, config)
+    if (!managedRun) return runWhimbox(script, options, config)
     const catalog = await whimboxCatalog(root)
     await idle()
     const leaves = whimboxConfigLeaves(catalog, await readNativeConfigurationFile(source), account)

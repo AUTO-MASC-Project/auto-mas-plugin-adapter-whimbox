@@ -163,8 +163,12 @@ export function whimboxConfigLeaves(catalog: Catalog, original: string, account:
   return leaves
 }
 
-export async function validateWhimboxAccount(root: string, account: Input) {
-  if (account.configSource === undefined || account.configSource === 'native') return
+export function whimboxConfigSource(account: Input): 'native' | 'managed' {
+  if (account.configSource === undefined || account.configSource === 'native') return 'native'
   if (account.configSource !== 'managed') throw new Error('请选择有效的一条龙配置来源')
-  accountOverrides(await whimboxCatalog(root), account)
+  return 'managed'
+}
+
+export async function validateWhimboxAccount(root: string, account: Input) {
+  if (whimboxConfigSource(account) === 'managed') accountOverrides(await whimboxCatalog(root), account)
 }
