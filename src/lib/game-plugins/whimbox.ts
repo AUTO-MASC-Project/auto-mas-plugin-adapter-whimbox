@@ -11,7 +11,7 @@ import { nativeConfigurationComponents, readNativeConfigurationFile, type Native
 import { WhimboxLog } from './whimbox-log.ts'
 import { elevatedLauncher, isElevated } from './whimbox-elevate.ts'
 import { assertInstallation, ensureBackendUpdated } from './whimbox-update.ts'
-import { validateWhimboxAccount, whimboxCatalog, whimboxConfigSource, whimboxCatalogFiles, whimboxConfigLeaves, whimboxSettingsSchema } from './whimbox-settings.ts'
+import { validateWhimboxAccount, whimboxCatalog, whimboxCatalogFiles, whimboxConfigLeaves, whimboxSettingsSchema } from './whimbox-settings.ts'
 
 const configurationFile = 'config.json'
 const stepSection = 'OneDragonDefaultSteps'
@@ -88,8 +88,6 @@ async function runWhimbox(script: Script, options: RunOptions, config: Input) {
   }, true)
 }
 
-const managedSource = { key: 'configSource', equals: 'managed' }
-
 /** The backend and the app both read the configuration; neither may run while a crashed run's changes are undone. */
 async function whimboxIdle(root: string) {
   for (const command of [join(root, 'python-embedded', 'python.exe'), join(root, 'whimbox_app.exe')]) {
@@ -99,7 +97,7 @@ async function whimboxIdle(root: string) {
 
 export const whimbox: AdapterSpec = {
   id: 'whimbox', title: '无限暖暖 · 奇想盒无头一条龙', group: '游戏专项', supports: windowsOnly,
-  description: '用奇想盒内置 Python 启动原生一条龙。可沿用原生配置，或给单个托管账号选择流程与参数。奇想盒后端需管理员权限，可在托管设置中控制提权。',
+  description: '用奇想盒内置 Python 启动原生一条龙。奇想盒自身配置是模板，账号里填写的流程与参数在本轮运行时覆盖，留空沿用奇想盒；每次运行都会开启「完成后关闭游戏」。奇想盒后端需管理员权限，可在托管设置中控制提权。',
   runDefaults: { attempts: 3, idleMinutes: 30 },
   gameClock: serverClock('国服', 8, 4),
   targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], perAccount: false },
@@ -136,20 +134,14 @@ export const whimbox: AdapterSpec = {
       hint: '运行前检查奇想盒官方发行版，有新版时下载并安装后端（校验 SHA256，不更新 app）。更新前需关闭奇想盒 app。' },
   ],
   accountFields: [
-    { key: 'configSource', label: '一条龙配置来源', level: 2, kind: 'select', default: 'native', plannable: true, options: [
-      { value: 'native', label: '沿用奇想盒原生配置' }, { value: 'managed', label: 'AUTO-MASC 账号配置' },
-    ] },
-    { key: 'runAllAccounts', label: '运行全部原生账号', level: 3, kind: 'boolean', default: false, plannable: true, visibleWhen: managedSource },
+    { key: 'runAllAccounts', label: '运行全部原生账号', level: 3, kind: 'boolean', inherit: '沿用奇想盒', plannable: true },
     { key: 'oneDragon', label: '流程与任务参数', level: 2, kind: 'json-object', source: 'whimbox.account.settings', sourceBy: 'scriptId',
-      plannable: true, visibleWhen: managedSource, hint: '更改仅用于本轮运行。可以让奇想盒继续使用原生设置中的未覆盖项目。' },
+      plannable: true, hint: '填写的项在本轮运行时覆盖奇想盒中的设置，留空沿用' },
   ],
-  async prepareAccount(script, input, previous) {
+  async prepareAccount(script, input) {
     const config = script.adapterConfig as Input ?? {}
     await validateWhimboxAccount(requiredText(config, 'installRoot', '奇想盒安装目录'), input)
-    return input.configSource === 'managed' ? input : {
-      ...input, ...(previous?.oneDragon !== undefined && { oneDragon: previous.oneDragon }),
-      ...(previous?.runAllAccounts !== undefined && { runAllAccounts: previous.runAllAccounts }),
-    }
+    return input
   },
   detailComponents: script => [
     { type: 'form', title: '奇想盒内置步骤', action: 'whimbox.native.edit', fixed: { scriptId: script.id },
@@ -158,7 +150,7 @@ export const whimbox: AdapterSpec = {
         { key: 'state', label: '步骤状态', kind: 'select', required: true,
           options: [{ value: 'enabled', label: '启用' }, { value: 'disabled', label: '停用' }] },
         { key: 'confirmed', label: '确认保存到奇想盒原生配置', kind: 'boolean',
-          hint: '使用此安装的账号会沿用这一设置。保存时会备份原配置。' },
+          hint: '这是账号运行时的模板，账号未覆盖该步骤时沿用这一设置。保存时会备份原配置。' },
       ],
       result: true, submitLabel: '保存原生步骤',
     },
@@ -178,9 +170,8 @@ export const whimbox: AdapterSpec = {
     const managed = options.files
     if (!managed) throw new Error('宿主未提供托管文件会话，无法写入奇想盒一条龙配置，请更新 AUTO-MASC')
     const config = script.adapterConfig as Input ?? {}
-    // Plannable account fields come from the merged run snapshot: a plan may switch an account to managed for one day.
+    // Plannable account fields come from the merged run snapshot: a plan may override a setting for one day.
     const account = script.accountConfig as Input ?? {}
-    const managedRun = whimboxConfigSource(account) === 'managed'
     const launch = await whimboxLaunch(config)
     const root = launch.cwd
     const source = { root, directory: join(root, 'configs'), file: configurationFile }
@@ -200,10 +191,10 @@ export const whimbox: AdapterSpec = {
       }
     }
     await assertInstallation(root)
-    if (!managedRun) return runWhimbox(script, options, config)
+    // `configs/config.json` is the template, read fresh each run; the account's settings overlay it for this run only.
     const catalog = await whimboxCatalog(root)
     await idle()
-    const leaves = whimboxConfigLeaves(catalog, await readNativeConfigurationFile(source), account)
+    const leaves = whimboxConfigLeaves(catalog, await readNativeConfigurationFile(source), account, options.log)
     if (leaves.length) await managed.patch(join(source.directory, configurationFile), leaves)
     await runWhimbox(script, options, config)
   },

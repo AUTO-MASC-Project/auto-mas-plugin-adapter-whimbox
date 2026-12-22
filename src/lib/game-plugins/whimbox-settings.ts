@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import type { KeyPath } from '@auto-mas/plugin-sdk/server/adapters'
+import { inheritsTemplate, type KeyPath } from '@auto-mas/plugin-sdk/server/adapters'
 import type { SchemaNode } from '@auto-mas/plugin-sdk/server/schema'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { readNativeConfigurationFile } from '@auto-mas/plugin-sdk/server/native-config'
@@ -80,7 +80,8 @@ function choices(values: [string, string][]): SchemaNode {
 }
 
 function entrySchema(item: Entry): SchemaNode {
-  const meta = { title: item.label, default: item.initial }
+  // No `default` from the asset template: the form would show it as the value, while an empty entry keeps configs/config.json.
+  const meta = { title: item.label }
   const values = item.choices.map(value => [value, value] as [string, string])
   if (item.type === 'switch') return { ...choices([['inherit', '沿用原生'], ['enabled', '启用'], ['disabled', '停用']]),
     meta: { ...meta, default: 'inherit' } }
@@ -98,6 +99,8 @@ export function whimboxSettingsSchema(catalog: Catalog): SchemaNode {
 }
 
 function override(value: unknown, item: Entry, key: string): ConfigValue | undefined {
+  // Empty overrides keep what `configs/config.json` already says.
+  if (inheritsTemplate(value)) return
   if (item.type === 'switch') {
     if (value === 'inherit') return
     if (typeof value === 'boolean' || value === 'enabled' || value === 'disabled') {
@@ -107,10 +110,9 @@ function override(value: unknown, item: Entry, key: string): ConfigValue | undef
   }
   if (item.type === 'number' && typeof value === 'number' && Number.isSafeInteger(value)) return value
   if (item.type === 'text' && typeof value === 'string') return value
-  if (item.type === 'select' && typeof value === 'string') {
-    if (!value) return
-    if (item.choices.includes(value)) return value
-  }
+  if (item.type === 'select' && typeof value === 'string' && item.choices.includes(value)) return value
+  // A list cleared in the form inherits as well, as multiselect overrides do (docs/contracts/isolation.md §7.2).
+  if (item.type === 'list' && Array.isArray(value) && !value.length) return
   if (item.type === 'list' && Array.isArray(value) && value.every(itemValue =>
     typeof itemValue === 'string' && (!item.choices.length || item.choices.includes(itemValue)))) return value
   throw new Error(`奇想盒选项「${key}」的值无效，请按当前任务目录重新选择`)
@@ -118,10 +120,10 @@ function override(value: unknown, item: Entry, key: string): ConfigValue | undef
 
 function accountOverrides(catalog: Catalog, account: Input) {
   const raw = account.oneDragon
-  const selection = raw == null || raw === '' ? {} : typeof raw === 'string' ? decode(raw, '一条龙覆盖配置') : record(raw)
+  const selection = inheritsTemplate(raw) ? {} : typeof raw === 'string' ? decode(raw, '一条龙覆盖配置') : record(raw)
   if (!selection || Object.keys(selection).some(key => key !== 'steps' && key !== 'options')) throw new Error('一条龙覆盖配置格式无效')
   function build(value: unknown, entries: Map<string, Entry>) {
-    const values = value === undefined ? {} : record(value)
+    const values = inheritsTemplate(value) ? {} : record(value)
     if (!values) throw new Error('一条龙步骤和参数必须分别按名称填写')
     const output = new Map<string, ConfigValue>()
     for (const [key, value] of Object.entries(values)) {
@@ -135,13 +137,26 @@ function accountOverrides(catalog: Catalog, account: Input) {
   return { steps: build(selection.steps, catalog.steps), options: build(selection.options, catalog.options) }
 }
 
-/** The keys of `configs/config.json` an account overrides for one run, as leaves for the host's managed patch. */
-export function whimboxConfigLeaves(catalog: Catalog, original: string, account: Input): [KeyPath, unknown][] {
+/**
+ * The keys of `configs/config.json` an account overrides for one run, as leaves for the host's managed patch.
+ * The user's config is the template (docs/contracts/isolation.md §7): only filled account settings are written, and
+ * values the template already holds produce no leaf. `log` reports overrides this Whimbox version has no place for.
+ */
+export function whimboxConfigLeaves(catalog: Catalog, original: string, account: Input, log?: (message: string) => void): [KeyPath, unknown][] {
   const config = decode(original, '奇想盒原生配置')
   const { steps, options } = accountOverrides(catalog, account)
-  for (const [key, enabled] of [['change_account', account.runAllAccounts === true], ['auto_close_game', true]] as const) {
+  const controls: [string, boolean, string][] = [
+    // Run control, not an override: an unattended run must not leave the game open once one-dragon finishes.
+    ['auto_close_game', true, '完成后关闭游戏'],
+  ]
+  if (typeof account.runAllAccounts === 'boolean') controls.push(['change_account', account.runAllAccounts, '运行全部原生账号'])
+  for (const [key, enabled, label] of controls) {
     const item = catalog.switches.get(key)
-    const value = item && override(enabled, item, key)
+    if (!item) {
+      log?.(`奇想盒当前版本没有「${key}」选项，「${label}」未生效`)
+      continue
+    }
+    const value = override(enabled, item, key)
     if (value !== undefined) options.set(key, value)
   }
   const leaves: [KeyPath, unknown][] = []
@@ -150,8 +165,10 @@ export function whimboxConfigLeaves(catalog: Catalog, original: string, account:
     const items = record(config[section]) ?? (config[section] === undefined ? {} : null)
     if (!items) throw new Error(`奇想盒原生配置「${section}」格式无效`)
     for (const [key, value] of values) {
+      const current = Object.hasOwn(items, key) ? record(items[key]) : undefined
+      if (current && JSON.stringify(current.value) === JSON.stringify(value)) continue
       // An existing entry keeps its description and other fields; only its value is overridden.
-      if (Object.hasOwn(items, key) && record(items[key])) leaves.push([[section, key, 'value'], value])
+      if (current) leaves.push([[section, key, 'value'], value])
       else {
         const description = definitions.get(key)?.label
         leaves.push([[section, key], description === undefined ? { value } : { description, value }])
@@ -163,12 +180,7 @@ export function whimboxConfigLeaves(catalog: Catalog, original: string, account:
   return leaves
 }
 
-export function whimboxConfigSource(account: Input): 'native' | 'managed' {
-  if (account.configSource === undefined || account.configSource === 'native') return 'native'
-  if (account.configSource !== 'managed') throw new Error('请选择有效的一条龙配置来源')
-  return 'managed'
-}
-
 export async function validateWhimboxAccount(root: string, account: Input) {
-  if (whimboxConfigSource(account) === 'managed') accountOverrides(await whimboxCatalog(root), account)
+  if (account.runAllAccounts !== undefined && typeof account.runAllAccounts !== 'boolean') throw new Error('运行全部原生账号必须是开关')
+  accountOverrides(await whimboxCatalog(root), account)
 }
