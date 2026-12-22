@@ -136,11 +136,11 @@ export const whimbox: AdapterSpec = {
       hint: '运行前检查奇想盒官方发行版，有新版时下载并安装后端（校验 SHA256，不更新 app）。更新前需关闭奇想盒 app。' },
   ],
   accountFields: [
-    { key: 'configSource', label: '一条龙配置来源', kind: 'select', default: 'native', plannable: true, options: [
+    { key: 'configSource', label: '一条龙配置来源', level: 2, kind: 'select', default: 'native', plannable: true, options: [
       { value: 'native', label: '沿用奇想盒原生配置' }, { value: 'managed', label: 'AUTO-MASC 账号配置' },
     ] },
-    { key: 'runAllAccounts', label: '运行全部原生账号', kind: 'boolean', default: false, plannable: true, visibleWhen: managedSource },
-    { key: 'oneDragon', label: '流程与任务参数', kind: 'json-object', source: 'whimbox.account.settings', sourceBy: 'scriptId',
+    { key: 'runAllAccounts', label: '运行全部原生账号', level: 3, kind: 'boolean', default: false, plannable: true, visibleWhen: managedSource },
+    { key: 'oneDragon', label: '流程与任务参数', level: 2, kind: 'json-object', source: 'whimbox.account.settings', sourceBy: 'scriptId',
       plannable: true, visibleWhen: managedSource, hint: '更改仅用于本轮运行。可以让奇想盒继续使用原生设置中的未覆盖项目。' },
   ],
   async prepareAccount(script, input, previous) {
