@@ -2,22 +2,25 @@ import { createHash } from 'node:crypto'
 import { delimiter, dirname, join } from 'node:path'
 import { applyEdits, modify } from 'jsonc-parser'
 import type { AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
+import type { InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
+import type { OptionContext } from '@auto-mas/plugin-sdk/server/option-sources'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import { serverClock } from '@auto-mas/plugin-sdk/server/game-clock'
-import { assertWindowsProgramIdle, directoryField, existingPath, requiredText, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { existingPath, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { nativeConfigurationComponents, readNativeConfigurationFile, type NativeConfigurationSource } from '@auto-mas/plugin-sdk/server/native-config'
 import { WhimboxLog } from './whimbox-log.ts'
 import { elevatedLauncher, isElevated } from './whimbox-elevate.ts'
-import { assertInstallation, ensureBackendUpdated } from './whimbox-update.ts'
+import { assertInstallation, whimboxIdle, whimboxKind, whimboxRoot } from './whimbox-update.ts'
 import { validateWhimboxAccount, whimboxCatalog, whimboxCatalogFiles, whimboxConfigLeaves, whimboxSettingsSchema } from './whimbox-settings.ts'
 
 const configurationFile = 'config.json'
 const stepSection = 'OneDragonDefaultSteps'
 
-async function whimboxLaunch(config: Input) {
-  const cwd = requiredText(config, 'installRoot', '奇想盒安装目录')
+type Folder = Pick<InstallationSnapshot, 'path'> | undefined
+
+async function whimboxLaunch(cwd: string) {
   const pythonRoot = join(cwd, 'python-embedded')
   const command = await existingPath(join(pythonRoot, 'python.exe'), '奇想盒内置 Python')
   return {
@@ -27,9 +30,9 @@ async function whimboxLaunch(config: Input) {
   }
 }
 
-export async function whimboxNativeConfiguration(input: Input): Promise<NativeConfigurationSource> {
-  const root = await existingPath(requiredText(input, 'installRoot', '奇想盒安装目录'), '奇想盒安装目录', true)
-  const backend = await whimboxLaunch({ installRoot: root })
+export async function whimboxNativeConfiguration(_config: Input, _input: Input, installation: Folder): Promise<NativeConfigurationSource> {
+  const root = whimboxRoot(installation)
+  const backend = await whimboxLaunch(root)
   const command = await existingPath(join(root, 'whimbox_app.exe'), '奇想盒应用 whimbox_app.exe')
   return { root, directory: join(root, 'configs'), file: configurationFile, command, additionalPrograms: [backend.command],
     confirmOpen: true }
@@ -49,13 +52,13 @@ function nativeSteps(contents: string) {
   return { json, steps }
 }
 
-async function whimboxStepOptions(config: Input) {
-  const location = await whimboxNativeConfiguration(config)
+async function whimboxStepOptions(installation: Folder) {
+  const location = await whimboxNativeConfiguration({}, {}, installation)
   const { steps } = nativeSteps(await readNativeConfigurationFile({ ...location, file: configurationFile }))
   return steps.map(({ value, label }) => ({ value, label }))
 }
 
-const installRoot = (config: Readonly<Input>) => requiredText(config, 'installRoot', '奇想盒安装目录')
+const installRoot = ({ installation }: OptionContext) => whimboxRoot(installation)
 
 export function editWhimboxStep(contents: string, input: Input) {
   const { json, steps } = nativeSteps(contents)
@@ -67,9 +70,10 @@ export function editWhimboxStep(contents: string, input: Input) {
 }
 
 
-async function runWhimbox(script: Script, options: RunOptions, config: Input) {
+async function runWhimbox(script: Script, options: RunOptions, root: string) {
   options.signal.throwIfAborted()
-  const { logs, ...launch } = await whimboxLaunch(config)
+  const { logs, ...launch } = await whimboxLaunch(root)
+  const config = script.adapterConfig as Input ?? {}
   const processScript: Script = { ...script, ...launch, env: { ...script.env, ...launch.env } }
   const log = new WhimboxLog(event => options.task?.(event))
   const useAdmin = config.useAdmin !== false && process.platform === 'win32' && !await isElevated()
@@ -88,20 +92,13 @@ async function runWhimbox(script: Script, options: RunOptions, config: Input) {
   }, true)
 }
 
-/** The backend and the app both read the configuration; neither may run while a crashed run's changes are undone. */
-async function whimboxIdle(root: string) {
-  for (const command of [join(root, 'python-embedded', 'python.exe'), join(root, 'whimbox_app.exe')]) {
-    await assertWindowsProgramIdle(command, AbortSignal.timeout(10_000))
-  }
-}
-
 export const whimbox: AdapterSpec = {
   id: 'whimbox', title: '无限暖暖 · 奇想盒无头一条龙', group: '游戏专项', supports: windowsOnly,
   description: '用奇想盒内置 Python 启动原生一条龙。奇想盒自身配置是模板，账号里填写的流程与参数在本轮运行时覆盖，留空沿用奇想盒；每次运行都会开启「完成后关闭游戏」。奇想盒后端需管理员权限，可在托管设置中控制提权。',
+  installation: { kinds: [whimboxKind], required: true },
   runDefaults: { attempts: 3, idleMinutes: 30 },
   gameClock: serverClock('国服', 8, 4),
   targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], perAccount: false },
-  notices: [{ key: 'update-failed', title: '奇想盒后端更新失败', level: 'warning' }],
   exceptions: [{
     kind: 'target.self-launch', summary: '游戏由奇想盒一条龙按自己配置的路径启动，所选游戏配置只用于互斥和关闭',
     reason: '奇想盒一条龙自己启动游戏，并在轮换账号时重启游戏，宿主无法代替', scope: ['pc'],
@@ -111,13 +108,13 @@ export const whimbox: AdapterSpec = {
   }],
   optionSources: {
     'whimbox.native.steps': {
-      cache: { key: ({ config }) => installRoot(config), watch: ({ config }) => [join(installRoot(config), 'configs', configurationFile)] },
-      resolve: ({ config }) => whimboxStepOptions(config),
+      cache: { key: installRoot, watch: context => [join(installRoot(context), 'configs', configurationFile)] },
+      resolve: ({ installation }) => whimboxStepOptions(installation),
     },
     'whimbox.account.settings': {
       output: 'schema', localFormat: true,
-      cache: { key: ({ config }) => installRoot(config), watch: ({ config }) => whimboxCatalogFiles(installRoot(config)) },
-      resolve: async ({ config }) => whimboxSettingsSchema(await whimboxCatalog(installRoot(config))),
+      cache: { key: installRoot, watch: context => whimboxCatalogFiles(installRoot(context)) },
+      resolve: async context => whimboxSettingsSchema(await whimboxCatalog(installRoot(context))),
     },
   },
   isolation: { mode: 'managed', async idle(files) {
@@ -127,11 +124,8 @@ export const whimbox: AdapterSpec = {
     } catch (error) { return error instanceof Error ? error.message : String(error) }
   } },
   scriptFields: [
-    directoryField('installRoot', '奇想盒安装目录'),
     { key: 'useAdmin', label: '以管理员运行奇想盒后端', kind: 'boolean', default: true,
       hint: '奇想盒后端需要管理员权限。AUTO-MASC 未以管理员运行时，每次启动会弹出系统授权窗口。' },
-    { key: 'takeoverUpdate', label: '运行前更新后端', kind: 'boolean', default: false,
-      hint: '运行前检查奇想盒官方发行版，有新版时下载并安装后端（校验 SHA256，不更新 app）。更新前需关闭奇想盒 app。' },
   ],
   accountFields: [
     { key: 'runAllAccounts', label: '运行全部原生账号', level: 3, kind: 'boolean', inherit: '沿用奇想盒', plannable: true },
@@ -139,8 +133,7 @@ export const whimbox: AdapterSpec = {
       plannable: true, hint: '填写的项在本轮运行时覆盖奇想盒中的设置，留空沿用' },
   ],
   async prepareAccount(script, input) {
-    const config = script.adapterConfig as Input ?? {}
-    await validateWhimboxAccount(requiredText(config, 'installRoot', '奇想盒安装目录'), input)
+    await validateWhimboxAccount(whimboxRoot(script.installation), input)
     return input
   },
   detailComponents: script => [
@@ -156,46 +149,24 @@ export const whimbox: AdapterSpec = {
     },
     ...nativeConfigurationComponents('whimbox', script, { confirmOpen: '允许奇想盒按原生设置启动，原生自启动配置可能直接开始一条龙' }),
   ],
-  prepare: async input => {
-    for (const key of ['useAdmin', 'takeoverUpdate']) {
-      if (input[key] !== undefined && typeof input[key] !== 'boolean') throw new Error(`${key} 必须是开关`)
-    }
-    const config = { installRoot: await existingPath(requiredText(input, 'installRoot', '奇想盒安装目录'), '奇想盒安装目录', true),
-      useAdmin: input.useAdmin !== false, takeoverUpdate: input.takeoverUpdate === true }
-    await whimboxLaunch(config)
-    return config
+  prepare: async (input, _previous, context) => {
+    await whimboxLaunch(whimboxRoot(context?.installation))
+    return { useAdmin: input.useAdmin !== false }
   },
   async run(script, options) {
     options.signal.throwIfAborted()
     const managed = options.files
     if (!managed) throw new Error('宿主未提供托管文件会话，无法写入奇想盒一条龙配置，请更新 AUTO-MASC')
-    const config = script.adapterConfig as Input ?? {}
     // Plannable account fields come from the merged run snapshot: a plan may override a setting for one day.
     const account = script.accountConfig as Input ?? {}
-    const launch = await whimboxLaunch(config)
-    const root = launch.cwd
+    const root = whimboxRoot(script.installation)
     const source = { root, directory: join(root, 'configs'), file: configurationFile }
-    const idle = () => whimboxIdle(root)
-    if (config.takeoverUpdate !== true) await assertInstallation(root)
-    if (config.takeoverUpdate === true) {
-      await idle()
-      options.log('检查奇想盒后端更新')
-      try {
-        options.log(await ensureBackendUpdated(root, options.signal))
-      } catch (error) {
-        options.signal.throwIfAborted()
-        await assertInstallation(root)
-        const message = `奇想盒后端更新失败，沿用当前版本：${error instanceof Error ? error.message : String(error)}`
-        options.log(message)
-        options.notice?.({ key: 'update-failed', title: '奇想盒后端更新失败', body: message.slice(0, 500) })
-      }
-    }
     await assertInstallation(root)
     // `configs/config.json` is the template, read fresh each run; the account's settings overlay it for this run only.
     const catalog = await whimboxCatalog(root)
-    await idle()
+    await whimboxIdle(root)
     const leaves = whimboxConfigLeaves(catalog, await readNativeConfigurationFile(source), account, options.log)
     if (leaves.length) await managed.patch(join(source.directory, configurationFile), leaves)
-    await runWhimbox(script, options, config)
+    await runWhimbox(script, options, root)
   },
 }
