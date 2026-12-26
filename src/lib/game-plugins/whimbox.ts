@@ -8,7 +8,7 @@ import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import { serverClock } from '@auto-mas/plugin-sdk/server/game-clock'
-import { existingPath, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { existingPath, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { nativeConfigurationComponents, readNativeConfigurationFile, type NativeConfigurationSource } from '@auto-mas/plugin-sdk/server/native-config'
 import { WhimboxLog } from './whimbox-log.ts'
 import { elevatedLauncher, isElevated } from './whimbox-elevate.ts'
@@ -89,7 +89,7 @@ async function runWhimbox(script: Script, options: RunOptions, root: string) {
       if (verdict.status === 'early' && processError) throw new Error(`${verdict.message}（${processError instanceof Error ? processError.message : String(processError)}）`, { cause: processError })
       throw new Error(verdict.message)
     },
-  }, true)
+  }, { closeOnCompletion: true })
 }
 
 export const whimbox: AdapterSpec = {

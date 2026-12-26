@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { InstallationProvider, InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
-import { assertWindowsProgramIdle, existingPath } from '../../shared/game-plugins/native.ts'
+import { assertWindowsProgramIdle, existingPath } from '@auto-mas/plugin-sdk/server/native-program'
 
 /** 奇想盒的脚本程序类型。 */
 export const whimboxKind = 'whimbox'
