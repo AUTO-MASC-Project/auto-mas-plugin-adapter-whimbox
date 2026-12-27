@@ -214,6 +214,10 @@ export const whimboxProvider: InstallationProvider = {
     await existingPath(join(path, 'python-embedded'), '奇想盒内置 Python 目录 python-embedded', true)
     return { name: '奇想盒', version: await packagedVersion(path) }
   },
+  // Upstream only publishes an installer that needs administrator rights; the app then sets up the backend on its first start.
+  catalog: process.platform === 'win32' ? [{ id: 'whimbox', label: '奇想盒', description: '无限暖暖自动化',
+    github: { repository, asset: name => /^whimbox_app-setup-[\d.]+\.exe$/iu.test(name) },
+    setup: { note: '在安装程序中选择安装目录并完成安装，再打开奇想盒，按提示完成初始化后关闭它。然后回到这里填写安装目录。' } }] : [],
   updater: {
     sources: ['github'],
     async check(_installation, context) { return (await checkBackend(context.root, context.signal)).check },
