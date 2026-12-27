@@ -23,8 +23,10 @@ export function whimboxRoot(installation: Folder | undefined) {
 }
 
 /** The backend and the app both read the configuration and keep the backend's files open. */
+export const whimboxPrograms = (root: string) => [join(root, 'python-embedded', 'python.exe'), join(root, 'whimbox_app.exe')]
+
 export async function whimboxIdle(root: string, signal = AbortSignal.timeout(10_000)) {
-  for (const command of [join(root, 'python-embedded', 'python.exe'), join(root, 'whimbox_app.exe')]) await assertWindowsProgramIdle(command, signal)
+  for (const command of whimboxPrograms(root)) await assertWindowsProgramIdle(command, signal)
 }
 
 const exists = (path: string) => access(path).then(() => true, () => false)

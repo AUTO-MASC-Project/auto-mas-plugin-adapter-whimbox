@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { delimiter, dirname, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { applyEdits, modify } from 'jsonc-parser'
 import type { AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
 import type { InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
@@ -8,11 +8,11 @@ import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import { serverClock } from '@auto-mas/plugin-sdk/server/game-clock'
-import { existingPath, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
+import { closeRunningPrograms, existingPath, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { nativeConfigurationComponents, readNativeConfigurationFile, type NativeConfigurationSource } from '@auto-mas/plugin-sdk/server/native-config'
 import { WhimboxLog } from './whimbox-log.ts'
 import { elevatedLauncher, isElevated } from './whimbox-elevate.ts'
-import { assertInstallation, whimboxIdle, whimboxKind, whimboxRoot } from './whimbox-update.ts'
+import { assertInstallation, whimboxIdle, whimboxKind, whimboxPrograms, whimboxRoot } from './whimbox-update.ts'
 import { validateWhimboxAccount, whimboxCatalog, whimboxCatalogFiles, whimboxConfigLeaves, whimboxSettingsSchema } from './whimbox-settings.ts'
 
 const configurationFile = 'config.json'
@@ -70,6 +70,16 @@ export function editWhimboxStep(contents: string, input: Input) {
 }
 
 
+/** Whimbox starts the game through the 叠纸启动器 only, by the full path of its `launcher.exe`. */
+function gameLauncher({ target, log }: RunOptions) {
+  if (target?.kind !== 'pc') return undefined
+  const { executable = '' } = target.game
+  const launcher = isAbsolute(executable) && /[\\/]launcher\.exe$/iu.test(executable) ? executable : undefined
+  if (!launcher) log('所选游戏配置的启动程序不是叠纸启动器 launcher.exe，沿用奇想盒自己的启动器路径')
+  if (target.game.args.length) log('奇想盒不接收游戏启动参数，游戏配置中的参数未使用')
+  return launcher
+}
+
 async function runWhimbox(script: Script, options: RunOptions, root: string) {
   options.signal.throwIfAborted()
   const { logs, ...launch } = await whimboxLaunch(root)
@@ -98,9 +108,9 @@ export const whimbox: AdapterSpec = {
   installation: { kinds: [whimboxKind], required: true },
   runDefaults: { attempts: 3, idleMinutes: 30 },
   gameClock: serverClock('国服', 8, 4),
-  targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], perAccount: false },
+  targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], games: ['infinity-nikki'], perAccount: false },
   exceptions: [{
-    kind: 'target.self-launch', summary: '游戏由奇想盒一条龙按自己配置的路径启动，所选游戏配置只用于互斥和关闭',
+    kind: 'target.self-launch', summary: '游戏由奇想盒一条龙经叠纸启动器启动。MASC 把游戏配置中 launcher.exe 的路径交给它，启动参数无法交接',
     reason: '奇想盒一条龙自己启动游戏，并在轮换账号时重启游戏，宿主无法代替', scope: ['pc'],
   }, {
     kind: 'option.local-format', summary: '账号的流程与任务参数从奇想盒包内的资源文件读取，奇想盒更新后可能暂时读不出来',
@@ -164,8 +174,8 @@ export const whimbox: AdapterSpec = {
     await assertInstallation(root)
     // `configs/config.json` is the template, read fresh each run; the account's settings overlay it for this run only.
     const catalog = await whimboxCatalog(root)
-    await whimboxIdle(root)
-    const leaves = whimboxConfigLeaves(catalog, await readNativeConfigurationFile(source), account, options.log)
+    await closeRunningPrograms(whimboxPrograms(root), { signal: options.signal, log: options.log, executionTarget: script.executionTarget })
+    const leaves = whimboxConfigLeaves(catalog, await readNativeConfigurationFile(source), account, options.log, gameLauncher(options))
     if (leaves.length) await managed.patch(join(source.directory, configurationFile), leaves)
     await runWhimbox(script, options, root)
   },

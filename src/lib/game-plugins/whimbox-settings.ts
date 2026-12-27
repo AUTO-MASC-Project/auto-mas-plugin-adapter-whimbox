@@ -140,9 +140,9 @@ function accountOverrides(catalog: Catalog, account: Input) {
 /**
  * The keys of `configs/config.json` an account overrides for one run, as leaves for the host's managed patch.
  * The user's config is the template (docs/contracts/isolation.md §7): only filled account settings are written, and
- * values the template already holds produce no leaf. `log` reports overrides this Whimbox version has no place for.
+ * values the template already holds produce no leaf. `launcher` is the 叠纸启动器 of the selected game. `log` reports overrides this Whimbox version has no place for.
  */
-export function whimboxConfigLeaves(catalog: Catalog, original: string, account: Input, log?: (message: string) => void): [KeyPath, unknown][] {
+export function whimboxConfigLeaves(catalog: Catalog, original: string, account: Input, log?: (message: string) => void, launcher?: string): [KeyPath, unknown][] {
   const config = decode(original, '奇想盒原生配置')
   const { steps, options } = accountOverrides(catalog, account)
   const controls: [string, boolean, string][] = [
@@ -175,6 +175,7 @@ export function whimboxConfigLeaves(catalog: Catalog, original: string, account:
       }
     }
   }
+  if (launcher) write('Whimbox', new Map([['launcher_path', launcher]]), new Map())
   write(stepSection, steps, catalog.steps)
   write(optionSection, options, new Map([...catalog.options, ...catalog.switches]))
   return leaves
