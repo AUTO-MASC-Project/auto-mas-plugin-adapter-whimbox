@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { createWriteStream } from 'node:fs'
-import { access, mkdir, mkdtemp, readdir, rm, unlink, writeFile } from 'node:fs/promises'
+import { access, cp, mkdir, mkdtemp, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -12,7 +12,7 @@ import { assertWindowsProgramIdle, existingPath } from '@auto-mas/plugin-sdk/ser
 /** 奇想盒的脚本程序类型。 */
 export const whimboxKind = 'whimbox'
 const repository = 'nikkigallery/Whimbox'
-export const recoveryHint = '奇想盒后端安装尚未确认完成。请关闭奇想盒 app 和后端，在「脚本程序」页重新更新奇想盒，由 AUTO-MASC 完成安装与校验。'
+export const recoveryHint = '奇想盒后端安装尚未确认完成。请关闭奇想盒 app 和后端，在「脚本程序」页重新更新奇想盒，AUTO-MASC 会先恢复更新前的版本，再重新安装。'
 
 type Folder = Pick<InstallationSnapshot, 'path'>
 
@@ -59,10 +59,9 @@ async function python(root: string, args: string[], signal: AbortSignal, timeout
   signal.throwIfAborted()
   return new Promise((resolve, reject) => execFile(join(root, 'python-embedded', 'python.exe'), ['-I', '-B', ...args],
     { cwd: root, windowsHide: true, signal, timeout, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } },
-    async (error, stdout) => {
+    (error, stdout) => {
       if (!error) return resolve(stdout.trim())
       if (signal.aborted) return reject(signal.reason)
-      if (await exists(pendingMarker(root))) return reject(new Error(recoveryHint))
       reject(new Error('奇想盒内置 Python 执行失败，请检查目录写入权限或在 app 内修复后端', { cause: error }))
     }))
 }
@@ -107,14 +106,75 @@ async function download(url: string, file: string, digest: string, signal: Abort
   if (hash.digest('hex') !== digest) throw new Error('奇想盒更新包校验失败，请重新更新')
 }
 
+const backendFolder = (root: string) => join(root, 'python-embedded')
+const backupFolder = (root: string) => join(root, 'python-embedded.masc-backup')
+const discard = (path: string) => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+
+/** A stopped pip lets go of its files a moment after it is gone. */
+async function move(from: string, to: string) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await rename(from, to) } catch (error) {
+      if (attempt === 10 || !['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+      await new Promise(resolve => setTimeout(resolve, 500))
+    }
+  }
+}
+
+/** Puts the backend from before the update back. The program files keep their place, which pip's launchers depend on. */
+async function restoreBackend(root: string) {
+  const broken = `${backendFolder(root)}.masc-broken`
+  await discard(broken)
+  if (await exists(backendFolder(root))) await move(backendFolder(root), broken)
+  await move(backupFolder(root), backendFolder(root))
+  await discard(broken).catch(() => {})
+}
+
+/** Finishes what an interrupted update left: an unconfirmed install returns to the version before it. */
+export async function recoverBackend(root: string, log: (line: string) => void) {
+  await discard(`${backupFolder(root)}.tmp`)
+  if (await exists(backupFolder(root))) {
+    if (await exists(backendFolder(root)) && !await exists(pendingMarker(root))) await discard(backupFolder(root))
+    else {
+      await restoreBackend(root)
+      log('上次更新奇想盒后端时中断，已恢复更新前的版本')
+    }
+  }
+  if (await exists(backendFolder(root))) await discard(`${backendFolder(root)}.masc-broken`)
+}
+
+/**
+ * Runs `install`, which changes the installed backend in place, with a copy of the whole Python folder at hand: a failure
+ * puts the copy back. The marker tells an interrupted install from a finished one.
+ */
+export async function replaceBackend(root: string, tag: string, install: () => Promise<void>) {
+  const copy = `${backupFolder(root)}.tmp`
+  try {
+    await cp(backendFolder(root), copy, { recursive: true })
+    await move(copy, backupFolder(root))
+  } catch (error) {
+    await discard(copy).catch(() => {})
+    throw new Error('无法备份奇想盒后端，没有更新。请检查磁盘空间和目录权限', { cause: error })
+  }
+  try {
+    await writeFile(pendingMarker(root), tag, 'utf8')
+    await install()
+    await unlink(pendingMarker(root))
+  } catch (error) {
+    try { await restoreBackend(root) } catch (failure) {
+      throw new Error(`奇想盒后端更新失败，也未能恢复更新前的版本。请关闭奇想盒 app 和后端后重新更新，届时会先恢复`, { cause: new AggregateError([error, failure]) })
+    }
+    throw error
+  }
+  await discard(backupFolder(root)).catch(() => {})
+}
+
 /**
  * Installs the official backend wheel. Only the GitHub release of the official repository is
  * used, and the wheel must match the SHA256 GitHub publishes. Dependencies are built into a staging folder first, so the
- * installed backend is only touched once everything is on disk. A marker file records an unconfirmed install.
+ * installed backend is only touched once everything is on disk.
  */
 async function installBackend(root: string, wheel: Awaited<ReturnType<typeof selectWheel>>, signal: AbortSignal) {
-  const marker = pendingMarker(root)
-  const repairing = await exists(marker)
+  const repairing = await exists(pendingMarker(root))
   const stage = await mkdtemp(join(tmpdir(), 'whimbox-update-'))
   try {
     const file = join(stage, wheel.name)
@@ -124,13 +184,13 @@ async function installBackend(root: string, wheel: Awaited<ReturnType<typeof sel
     await python(root, ['-m', 'pip', '--isolated', 'wheel', '--disable-pip-version-check', '--no-input', '--index-url', 'https://pypi.org/simple/',
       '--wheel-dir', packages, file], signal, 10 * 60_000)
     signal.throwIfAborted()
-    await writeFile(marker, wheel.tag, 'utf8')
-    await python(root, ['-m', 'pip', '--isolated', 'install', '--disable-pip-version-check', '--no-input', '--no-index', '--find-links', packages,
-      '--only-binary=:all:', '--upgrade', ...repairing ? ['--force-reinstall'] : [], file], signal, 10 * 60_000)
-    if (compare(await installedVersion(root, signal), wheel.version) !== 0) throw new Error(recoveryHint)
-    await python(root, ['-m', 'pip', 'check'], signal)
-    await python(root, ['-c', "import importlib.util as u; assert u.find_spec('whimbox.main')"], signal)
-    await unlink(marker)
+    await replaceBackend(root, wheel.tag, async () => {
+      await python(root, ['-m', 'pip', '--isolated', 'install', '--disable-pip-version-check', '--no-input', '--no-index', '--find-links', packages,
+        '--only-binary=:all:', '--upgrade', ...repairing ? ['--force-reinstall'] : [], file], signal, 10 * 60_000)
+      if (compare(await installedVersion(root, signal), wheel.version) !== 0) throw new Error('安装后的奇想盒后端版本与更新包不一致')
+      await python(root, ['-m', 'pip', 'check'], signal)
+      await python(root, ['-c', "import importlib.util as u; assert u.find_spec('whimbox.main')"], signal)
+    })
   } finally {
     await rm(stage, { recursive: true, force: true }).catch(() => {})
   }
@@ -158,6 +218,10 @@ export const whimboxProvider: InstallationProvider = {
     sources: ['github'],
     async check(_installation, context) { return (await checkBackend(context.root, context.signal)).check },
     async update(_installation, context) {
+      if (await exists(backupFolder(context.root)) || await exists(`${backupFolder(context.root)}.tmp`)) {
+        await whimboxIdle(context.root, context.signal)
+        await recoverBackend(context.root, context.log)
+      }
       const { wheel, check } = await checkBackend(context.root, context.signal)
       if (!check.available) return { ...check, updated: false }
       await whimboxIdle(context.root, context.signal)
