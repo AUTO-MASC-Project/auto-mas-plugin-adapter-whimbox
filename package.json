@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "AUTO-MAS whimbox Cordis component",
+  "description": "MASzuran whimbox Cordis component",
   "mas": {
     "hidden": false,
     "category": "adapter",

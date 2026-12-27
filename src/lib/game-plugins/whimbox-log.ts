@@ -13,7 +13,7 @@ const completionMarker = '一条龙任务完成:'
 const terminalMarker = '任务结束，程序退出'
 const resultHead = '任务结果如下：'
 const adminMarker = '请用管理员权限运行'
-const adminMessage = '奇想盒需要管理员权限运行。请在托管设置中开启「以管理员运行」，或以管理员身份运行 AUTO-MASC。'
+const adminMessage = '奇想盒需要管理员权限运行。请在托管设置中开启「以管理员运行」，或以管理员身份运行 MASzuran。'
 /** Upstream prints these with an error prefix, but they only mean there is nothing to do today. */
 const benign = ['正在挖掘，无法收获']
 /** Step names registered by upstream's one-dragon task. Each is logged as `✅ <name>` when the step begins. */
