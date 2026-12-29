@@ -110,7 +110,7 @@ export const whimbox: AdapterSpec = {
   gameClock: serverClock('国服', 8, 4),
   targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], games: ['infinity-nikki'], perAccount: false },
   exceptions: [{
-    kind: 'target.self-launch', summary: '游戏由奇想盒一条龙经叠纸启动器启动。MASzuran 把游戏配置中 launcher.exe 的路径交给它，启动参数无法交接',
+    kind: 'target.self-launch', summary: '游戏由奇想盒一条龙经叠纸启动器启动。MASuzuran 把游戏配置中 launcher.exe 的路径交给它，启动参数无法交接',
     reason: '奇想盒一条龙自己启动游戏，并在轮换账号时重启游戏，宿主无法代替', scope: ['pc'],
   }, {
     kind: 'option.local-format', summary: '账号的流程与任务参数从奇想盒包内的资源文件读取，奇想盒更新后可能暂时读不出来',
@@ -135,7 +135,7 @@ export const whimbox: AdapterSpec = {
   } },
   scriptFields: [
     { key: 'useAdmin', label: '以管理员运行奇想盒后端', kind: 'boolean', default: true,
-      hint: '奇想盒后端需要管理员权限。MASzuran 未以管理员运行时，每次启动会弹出系统授权窗口。' },
+      hint: '奇想盒后端需要管理员权限。MASuzuran 未以管理员运行时，每次启动会弹出系统授权窗口。' },
   ],
   accountFields: [
     { key: 'runAllAccounts', label: '运行全部原生账号', level: 3, kind: 'boolean', inherit: '沿用奇想盒', plannable: true },
@@ -166,7 +166,7 @@ export const whimbox: AdapterSpec = {
   async run(script, options) {
     options.signal.throwIfAborted()
     const managed = options.files
-    if (!managed) throw new Error('宿主未提供托管文件会话，无法写入奇想盒一条龙配置，请更新 MASzuran')
+    if (!managed) throw new Error('宿主未提供托管文件会话，无法写入奇想盒一条龙配置，请更新 MASuzuran')
     // Plannable account fields come from the merged run snapshot: a plan may override a setting for one day.
     const account = script.accountConfig as Input ?? {}
     const root = whimboxRoot(script.installation)

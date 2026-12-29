@@ -12,7 +12,7 @@ import { assertWindowsProgramIdle, existingPath } from '@auto-mas/plugin-sdk/ser
 /** 奇想盒的脚本程序类型。 */
 export const whimboxKind = 'whimbox'
 const repository = 'nikkigallery/Whimbox'
-export const recoveryHint = '奇想盒后端安装尚未确认完成。请关闭奇想盒 app 和后端，在「脚本程序」页重新更新奇想盒，MASzuran 会先恢复更新前的版本，再重新安装。'
+export const recoveryHint = '奇想盒后端安装尚未确认完成。请关闭奇想盒 app 和后端，在「脚本程序」页重新更新奇想盒，MASuzuran 会先恢复更新前的版本，再重新安装。'
 
 type Folder = Pick<InstallationSnapshot, 'path'>
 
