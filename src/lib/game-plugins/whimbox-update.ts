@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import type { NetworkClient } from '@auto-mas/plugin-sdk/server/network'
 import type { InstallationProvider, InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
 import { assertWindowsProgramIdle, existingPath } from '@auto-mas/plugin-sdk/server/native-program'
 
@@ -75,8 +76,8 @@ async function packagedVersion(root: string) {
   return names.map(name => /^whimbox-(\d+(?:\.\d+){0,3})\.dist-info$/iu.exec(name)?.[1]).find(Boolean)
 }
 
-async function selectWheel(signal: AbortSignal) {
-  const response = await fetch(`https://api.github.com/repos/${repository}/releases/latest`, {
+async function selectWheel(network: NetworkClient, signal: AbortSignal) {
+  const response = await network.fetch(`https://api.github.com/repos/${repository}/releases/latest`, {
     headers: { accept: 'application/vnd.github+json', 'user-agent': 'auto-masc-whimbox-adapter' }, signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
   })
   if (!response.ok) throw new Error(`读取奇想盒发行信息失败 (${response.status})`)
@@ -96,8 +97,8 @@ async function selectWheel(signal: AbortSignal) {
   throw new Error('奇想盒正式版没有可安装的后端更新包')
 }
 
-async function download(url: string, file: string, digest: string, signal: AbortSignal) {
-  const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(30 * 60_000)]), redirect: 'follow' })
+async function download(network: NetworkClient, url: string, file: string, digest: string, signal: AbortSignal) {
+  const response = await network.fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(30 * 60_000)]), redirect: 'follow' })
   if (!response.ok || !response.body) throw new Error(`下载奇想盒更新包失败 (${response.status})`)
   const hash = createHash('sha256')
   const body = Readable.fromWeb(response.body as never)
@@ -173,16 +174,19 @@ export async function replaceBackend(root: string, tag: string, install: () => P
  * used, and the wheel must match the SHA256 GitHub publishes. Dependencies are built into a staging folder first, so the
  * installed backend is only touched once everything is on disk.
  */
-async function installBackend(root: string, wheel: Awaited<ReturnType<typeof selectWheel>>, signal: AbortSignal) {
+async function installBackend(network: NetworkClient, root: string, wheel: Awaited<ReturnType<typeof selectWheel>>, signal: AbortSignal) {
   const repairing = await exists(pendingMarker(root))
   const stage = await mkdtemp(join(tmpdir(), 'whimbox-update-'))
   try {
     const file = join(stage, wheel.name)
-    await download(wheel.url, file, wheel.digest, signal)
+    await download(network, wheel.url, file, wheel.digest, signal)
     const packages = join(stage, 'packages')
+    const index = 'https://pypi.org/simple/'
+    // --isolated 让 pip 忽略环境变量，代理只能用参数传。
+    const proxy = network.proxyFor(index)
     await mkdir(packages)
-    await python(root, ['-m', 'pip', '--isolated', 'wheel', '--disable-pip-version-check', '--no-input', '--index-url', 'https://pypi.org/simple/',
-      '--wheel-dir', packages, file], signal, 10 * 60_000)
+    await python(root, ['-m', 'pip', '--isolated', 'wheel', '--disable-pip-version-check', '--no-input', '--index-url', index,
+      ...proxy ? ['--proxy', proxy] : [], '--wheel-dir', packages, file], signal, 10 * 60_000)
     signal.throwIfAborted()
     await replaceBackend(root, wheel.tag, async () => {
       await python(root, ['-m', 'pip', '--isolated', 'install', '--disable-pip-version-check', '--no-input', '--no-index', '--find-links', packages,
@@ -196,9 +200,9 @@ async function installBackend(root: string, wheel: Awaited<ReturnType<typeof sel
   }
 }
 
-async function checkBackend(root: string, signal: AbortSignal) {
+async function checkBackend(network: NetworkClient, root: string, signal: AbortSignal) {
   if (!await exists(join(root, 'python-embedded', 'python.exe'))) throw new Error('奇想盒安装不完整，请先在 app 内完成初始化')
-  const wheel = await selectWheel(signal)
+  const wheel = await selectWheel(network, signal)
   // An unconfirmed install is repaired whatever version it reports.
   const pending = await exists(pendingMarker(root))
   const current = pending ? undefined : await installedVersion(root, signal)
@@ -220,17 +224,17 @@ export const whimboxProvider: InstallationProvider = {
     setup: { note: '在安装程序中选择安装目录并完成安装，再打开奇想盒，按提示完成初始化后关闭它。然后回到这里填写安装目录。' } }] : [],
   updater: {
     sources: ['github'],
-    async check(_installation, context) { return (await checkBackend(context.root, context.signal)).check },
+    async check(_installation, context) { return (await checkBackend(context.network, context.root, context.signal)).check },
     async update(_installation, context) {
       if (await exists(backupFolder(context.root)) || await exists(`${backupFolder(context.root)}.tmp`)) {
         await whimboxIdle(context.root, context.signal)
         await recoverBackend(context.root, context.log)
       }
-      const { wheel, check } = await checkBackend(context.root, context.signal)
+      const { wheel, check } = await checkBackend(context.network, context.root, context.signal)
       if (!check.available) return { ...check, updated: false }
       await whimboxIdle(context.root, context.signal)
       context.log(`下载并安装奇想盒后端 ${check.latest}`)
-      await installBackend(context.root, wheel, context.signal)
+      await installBackend(context.network, context.root, wheel, context.signal)
       return { ...check, updated: true }
     },
   },
