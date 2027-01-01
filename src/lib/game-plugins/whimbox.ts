@@ -10,6 +10,7 @@ import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import { serverClock } from '@auto-mas/plugin-sdk/server/game-clock'
 import { closeRunningPrograms, existingPath, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { nativeConfigurationComponents, readNativeConfigurationFile, type NativeConfigurationSource } from '@auto-mas/plugin-sdk/server/native-config'
+import { errorText, runLogger, type RunLogger } from '@auto-mas/plugin-sdk/server/logging'
 import { WhimboxLog } from './whimbox-log.ts'
 import { elevatedLauncher, isElevated } from './whimbox-elevate.ts'
 import { assertInstallation, whimboxIdle, whimboxKind, whimboxPrograms, whimboxRoot } from './whimbox-update.ts'
@@ -71,12 +72,12 @@ export function editWhimboxStep(contents: string, input: Input) {
 
 
 /** Whimbox starts the game through the 叠纸启动器 only, by the full path of its `launcher.exe`. */
-function gameLauncher({ target, log }: RunOptions) {
+function gameLauncher({ target }: RunOptions, logger: RunLogger) {
   if (target?.kind !== 'pc') return undefined
   const { executable = '' } = target.game
   const launcher = isAbsolute(executable) && /[\\/]launcher\.exe$/iu.test(executable) ? executable : undefined
-  if (!launcher) log('所选游戏配置的启动程序不是叠纸启动器 launcher.exe，沿用奇想盒自己的启动器路径')
-  if (target.game.args.length) log('奇想盒不接收游戏启动参数，游戏配置中的参数未使用')
+  if (!launcher) logger.warn('所选游戏配置的启动程序不是叠纸启动器 launcher.exe，沿用奇想盒自己的启动器路径')
+  if (target.game.args.length) logger.warn('奇想盒不接收游戏启动参数，游戏配置中的参数未使用')
   return launcher
 }
 
@@ -85,8 +86,10 @@ async function runWhimbox(script: Script, options: RunOptions, root: string) {
   const { logs, ...launch } = await whimboxLaunch(root)
   const config = script.adapterConfig as Input ?? {}
   const processScript: Script = { ...script, ...launch, env: { ...script.env, ...launch.env } }
+  const logger = runLogger(options)
   const log = new WhimboxLog(event => options.task?.(event))
   const useAdmin = config.useAdmin !== false && process.platform === 'win32' && !await isElevated()
+  if (useAdmin) logger.debug('当前不是管理员，奇想盒将以管理员权限启动')
   const runOptions = useAdmin ? { ...options, launchProcess: elevatedLauncher(processScript) } : options
   await runObservedProcess(processScript, runOptions, logs, {
     consume(line, source) { if (source === 'file') log.line(line) },
@@ -94,7 +97,7 @@ async function runWhimbox(script: Script, options: RunOptions, root: string) {
     finish(processError) {
       const verdict = log.verdict()
       log.settle(verdict)
-      try { options.result?.(log.result(verdict)) } catch (error) { options.log(`奇想盒结果无法上报：${error instanceof Error ? error.message : String(error)}`) }
+      try { options.result?.(log.result(verdict)) } catch (error) { logger.warn(`奇想盒结果无法上报：${errorText(error)}`) }
       if (verdict.status === 'success') return
       if (verdict.status === 'early' && processError) throw new Error(`${verdict.message}（${processError instanceof Error ? processError.message : String(processError)}）`, { cause: processError })
       throw new Error(verdict.message)
@@ -174,9 +177,11 @@ export const whimbox: AdapterSpec = {
     await assertInstallation(root)
     // `configs/config.json` is the template, read fresh each run; the account's settings overlay it for this run only.
     const catalog = await whimboxCatalog(root)
-    await closeRunningPrograms(whimboxPrograms(root), { signal: options.signal, log: options.log, executionTarget: script.executionTarget })
-    const leaves = whimboxConfigLeaves(catalog, await readNativeConfigurationFile(source), account, options.log, gameLauncher(options))
+    const logger = runLogger(options)
+    await closeRunningPrograms(whimboxPrograms(root), { signal: options.signal, logger, executionTarget: script.executionTarget })
+    const leaves = whimboxConfigLeaves(catalog, await readNativeConfigurationFile(source), account, logger.warn, gameLauncher(options, logger))
     if (leaves.length) await managed.patch(join(source.directory, configurationFile), leaves)
+    logger.debug(`奇想盒一条龙配置：临时覆盖 ${leaves.length} 项，运行结束后还原`)
     await runWhimbox(script, options, root)
   },
 }

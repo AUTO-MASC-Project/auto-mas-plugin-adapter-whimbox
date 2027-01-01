@@ -9,6 +9,7 @@ import { pipeline } from 'node:stream/promises'
 import type { NetworkClient } from '@auto-mas/plugin-sdk/server/network'
 import type { InstallationProvider, InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
 import { assertWindowsProgramIdle, existingPath } from '@auto-mas/plugin-sdk/server/native-program'
+import { runLogger } from '@auto-mas/plugin-sdk/server/logging'
 
 /** 奇想盒的脚本程序类型。 */
 export const whimboxKind = 'whimbox'
@@ -228,12 +229,12 @@ export const whimboxProvider: InstallationProvider = {
     async update(_installation, context) {
       if (await exists(backupFolder(context.root)) || await exists(`${backupFolder(context.root)}.tmp`)) {
         await whimboxIdle(context.root, context.signal)
-        await recoverBackend(context.root, context.log)
+        await recoverBackend(context.root, runLogger(context).warn)
       }
       const { wheel, check } = await checkBackend(context.network, context.root, context.signal)
       if (!check.available) return { ...check, updated: false }
       await whimboxIdle(context.root, context.signal)
-      context.log(`下载并安装奇想盒后端 ${check.latest}`)
+      runLogger(context).info(`下载并安装奇想盒后端 ${check.latest}`)
       await installBackend(context.network, context.root, wheel, context.signal)
       return { ...check, updated: true }
     },
